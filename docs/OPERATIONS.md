@@ -139,14 +139,85 @@ After a maintenance stop, list any remaining ShinyProxy-managed containers befor
 removing them. Never prune volumes or images blindly on a host containing unrelated
 workloads.
 
+## Adding ClustBuster to an existing Traefik stack
+
+`deployment/compose.traefik.yml` is a complete example with Traefik, whoami, and
+ClustBuster. To extend an existing stack, copy its `clustbuster` service under
+`services` and merge the `clustbuster-gene-sets` declaration under top-level
+`volumes`. Keep the existing `edge` network declaration. The service uses port
+8000 internally; no additional host port is needed.
+
+The default hostname is `clustbuster.seq-space.com`; override `CLUSTBUSTER_DOMAIN`
+in `.env` if needed. Point that hostname's DNS at the Traefik host. This example
+uses the existing HTTP `web` entrypoint and adds no authentication or TLS.
+After merging, run these commands from the existing Compose directory:
+
+```sh
+docker compose pull clustbuster
+docker compose up -d clustbuster
+```
+
+This direct service stays running. Traefik's Docker provider discovers and routes
+to containers; it does not start a stopped app when a request arrives. For
+automatic per-user startup and cleanup, use the ShinyProxy deployment described
+above: Traefik routes to the always-running ShinyProxy service, which starts a
+ClustBuster container when a user launches the app and removes it after logout or
+heartbeat expiry. An open browser continues sending heartbeats, so this is not a
+mouse/keyboard inactivity timer. Stopping a session container discards its analysis
+state. See [ShinyProxy's app lifecycle documentation](https://shinyproxy.io/documentation/concepts/app-lifecycle/).
+
+### Upload failures behind Cloudflare
+
+The application limit (`CLUSTBUSTER_MAX_UPLOAD_MB`, default 2048 MB) is checked
+after transfer. It cannot override an upstream proxy's request-size limit.
+Cloudflare Free/Pro normally limit each request to 100 MB, Business to 200 MB,
+and the zone's configured limit may be lower. A 413 response must be diagnosed
+at the layer returning it. See [Cloudflare's upload limits](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-413/).
+
+For files exceeding Cloudflare's limit, use direct access over a private network
+or a DNS-only app hostname with working origin HTTPS, or a suitable Cloudflare
+plan. A Cloudflare Tunnel is still subject to Cloudflare's request limits;
+switching to a tunnel does not solve this. Chunked application uploads would
+require a separate upload implementation; they are not provided by this Compose
+configuration.
+
+The Traefik example allows 30 minutes to read an upload and enables JSON access
+logs. Apply these command options to the actual upload entrypoint (`websecure`
+instead of `web` if it handles HTTPS), then recreate Traefik. This does not change
+Cloudflare's limits. For a 502, collect logs immediately after reproducing:
+
+```sh
+docker compose logs --since=10m --tail=200 traefik clustbuster
+docker inspect --format '{{json .State}}' "$(docker compose ps -q clustbuster)"
+docker stats --no-stream
+docker compose exec clustbuster df -h /tmp /workspace /data/gene_sets
+```
+
+Check for request timeouts, a nonzero exit code, `OOMKilled`, and exhausted storage.
+If using Cloudflare Tunnel, collect the cloudflared logs too. The temporary
+filesystems consume host memory as data is written; their size settings are caps,
+not preallocated RAM. Importing compressed objects may require considerably more
+memory than their file size. A 502 page alone does not establish which of these
+caused the failure. Test the same file over direct/private access to isolate the
+Cloudflare path. Export active work before recreating the app container.
+
 ## Portable release images
 
 `deployment/compose.portable.yml` runs a prebuilt image on localhost:8000 with a
 read-only root filesystem and a writable named volume at `/data/gene_sets`.
-ARM64 and AMD64 release images are packaged separately. Copy the matching image
-archive and portable Compose file to the destination and use `docker load -i`.
-Set `CLUSTBUSTER_IMAGE` and `CLUSTBUSTER_PLATFORM` for ARM64; defaults target AMD64.
-No host Python or R installation is required.
+The default image is `mlkaufman/clustbuster:2026.09.13` on Docker Hub, with AMD64
+and ARM64 variants selected automatically by Docker. No host Python or R
+installation is required. From a checkout, run:
+
+```sh
+docker compose -f deployment/compose.portable.yml pull
+docker compose -f deployment/compose.portable.yml up -d
+```
+
+Set `CLUSTBUSTER_IMAGE` to select another release (`latest` is also published).
+For an air-gapped machine, export the matching architecture image with `docker save`,
+copy the archive and Compose file to the destination, and use `docker load -i`.
+Set `CLUSTBUSTER_IMAGE` to the loaded tag before starting Compose.
 
 The container entrypoint copies bundled enrichment libraries into the persistent
 cache on first use. Existing files are retained across restarts and image upgrades;
@@ -170,10 +241,10 @@ To replace an existing snapshot, move `resources/atlas/` aside before staging ag
 Build and verify both platforms, for example:
 
 ```sh
-docker buildx build --platform linux/arm64 --load -t clustbuster:2026.09.06-arm64 .
-docker buildx build --platform linux/amd64 --load -t clustbuster:2026.09.06-amd64 .
-scripts/container_smoke.sh clustbuster:2026.09.06-arm64
-scripts/container_smoke.sh clustbuster:2026.09.06-amd64
+docker buildx build --platform linux/arm64 --load -t mlkaufman/clustbuster:2026.09.13-arm64 .
+docker buildx build --platform linux/amd64 --load -t mlkaufman/clustbuster:2026.09.13-amd64 .
+scripts/container_smoke.sh mlkaufman/clustbuster:2026.09.13-arm64
+scripts/container_smoke.sh mlkaufman/clustbuster:2026.09.13-amd64
 ```
 
 The release smoke test requires the full staged resources. It checks non-root

@@ -9,6 +9,22 @@ single-cell RNA-sequencing clusters. The current Python-native application suppo
 H5AD, tested Seurat v4/v5 RDS and H5Seurat objects, and tested in-memory
 SingleCellExperiment RDS objects.
 
+## Run with Docker
+
+The [Docker Hub image](https://hub.docker.com/r/mlkaufman/clustbuster) supports
+Intel/AMD and ARM64 machines, including Apple Silicon. It includes the Atlas/Refmat
+snapshot and human and mouse offline enrichment libraries; Python and R are not
+required on the host.
+
+```bash
+docker compose -f deployment/compose.portable.yml pull
+docker compose -f deployment/compose.portable.yml up -d
+```
+
+Open <http://localhost:8000>. The Compose file pins release `2026.09.13` and Docker
+automatically selects the correct architecture. Download your exports before
+stopping or replacing the container; analysis sessions are temporary.
+
 ## Development
 
 Requirements: Python 3.11–3.14 and [uv](https://docs.astral.sh/uv/).

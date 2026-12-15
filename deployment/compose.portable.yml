@@ -1,8 +1,7 @@
 name: clustbuster
 services:
   clustbuster:
-    image: ${CLUSTBUSTER_IMAGE:-clustbuster:2026.09.06-amd64}
-    platform: ${CLUSTBUSTER_PLATFORM:-linux/amd64}
+    image: ${CLUSTBUSTER_IMAGE:-mlkaufman/clustbuster:2026.09.13}
     ports:
       - "127.0.0.1:${CLUSTBUSTER_PORT:-8000}:8000"
     environment:

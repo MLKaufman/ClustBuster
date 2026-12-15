@@ -49,7 +49,7 @@ if [[ "${runtime_uid}" == "0" ]]; then
 fi
 
 host_port="$(docker port "${container_name}" 8000/tcp | sed 's/.*://')"
-curl --fail --silent --show-error "http://127.0.0.1:${host_port}/" | grep --quiet ClustBuster
+curl --fail --silent --show-error "http://127.0.0.1:${host_port}/" | grep ClustBuster >/dev/null
 docker exec "${container_name}" test -w /workspace
 
 docker exec -i "${container_name}" python /usr/local/bin/clustbuster-entrypoint.py python < "$(dirname "$0")/container_resource_smoke.py"
