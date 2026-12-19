@@ -14,7 +14,7 @@ from clustbuster.core.annotations import ClusterIdentifier, PreviewedAnnotation
 from clustbuster.core.expression import expression_matrix
 from clustbuster.models import LoadedReference, Workspace
 
-PYCLUSTIFYR_REVISION = "ea5ee58ac3702d49ab873b65691513996b2d2cb0"
+PYCLUSTIFYR_REVISION = "9c159ae50f70b182018f69cd7103d267c9a38717"
 SUPPORTED_METHODS = ("spearman", "pearson", "cosine")
 
 

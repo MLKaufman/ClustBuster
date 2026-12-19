@@ -224,17 +224,25 @@ run the provider tests, and redeploy before adopting that atlas revision.
 
 ## Reference annotation
 
-After configuring a workspace, open **Reference annotation**, choose a validated
-local reference, and run scoring. ClustBuster shows the full cluster-by-cell-type
-similarity matrix and best-call preview. Nothing changes in annotation state until
-**Apply predictions** is selected; applied records retain the score,
-`source=pyclustifyr`, and the reference identifier/version. The bundled PBMC
-reference is synthetic and intended only to test the workflow with
-`testdata/clustbuster-demo.h5ad`.
+Configure a dataset and open **Refmats**. Choose one of two sources.
 
-The adapter uses pyclustifyr **1.0.0** (release `v1.0.0`), pinned to revision
-`ea5ee58ac3702d49ab873b65691513996b2d2cb0`; API findings and current limitations
-are recorded in `docs/research/pyclustifyr.md`.
+- **RefmatDB** searches public references by name or description, with optional
+  species and exact tissue filters. Search with blank fields to browse the catalog.
+  For an exact cell-type label, choose **Exact cell type** and optionally filter
+  by species. Select a reference from the results.
+- **Upload CSV or TSV** reads a local matrix without contacting RefmatDB. Use gene
+  identifiers in column one and cell types as headers. For a transposed matrix,
+  label the first column `cell_type`. Labels must be unique and values numeric
+  and finite. Try `resources/reference_matrices/pbmc_demo.csv` with the demo H5AD.
+
+Choose **Load and preview predictions** to score the current clusters locally.
+Only search terms, filters and reference requests go to RefmatDB. The tab uses
+public access and does not require the legacy Atlas reference catalog. Review
+the predictions and heatmap, then choose **Apply predictions** to update the
+annotation table. Applied records retain the score, reference ID and version.
+
+ClustBuster pins pyclustifyr **1.1.0** at revision
+`9c159ae50f70b182018f69cd7103d267c9a38717`.
 
 ## Online and offline enrichment
 

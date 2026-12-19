@@ -17,7 +17,7 @@ dependencies = [
   "numpy>=2.0,<3",
   "pandas>=2.2,<4",
   "plotly>=6.0,<7",
-  "pyclustifyr==1.0.0",
+  "pyclustifyr==1.1.0",
   "readseurat==0.1.0",
   "scipy>=1.14,<2",
   "shiny>=1.4,<2",
@@ -51,8 +51,8 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 
 [tool.mypy]
-python_version = "3.11"
 strict = true
+untyped_calls_exclude = ["pyclustifyr.refmatdb"]
 packages = ["clustbuster"]
 warn_unreachable = true
 
@@ -70,4 +70,4 @@ module = [
 ignore_missing_imports = true
 
 [tool.uv.sources]
-pyclustifyr = { git = "https://github.com/MLKaufman/pyclustifyr.git", rev = "ea5ee58ac3702d49ab873b65691513996b2d2cb0" }
+pyclustifyr = { git = "https://github.com/MLKaufman/pyclustifyr.git", rev = "9c159ae50f70b182018f69cd7103d267c9a38717" }

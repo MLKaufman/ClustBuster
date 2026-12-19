@@ -111,6 +111,7 @@ def reference_correlation_figure(
             col=2,
         )
     figure.update_layout(
+        meta={"cluster_ids": [str(correlations.index[i]) for i in row_order]},
         title=f"Similarity to {result.reference.summary.name}",
         template="plotly_white",
         height=reference_correlation_height(len(cluster_labels)),

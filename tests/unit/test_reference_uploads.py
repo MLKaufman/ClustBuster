@@ -34,13 +34,13 @@ def test_uploaded_csv_with_rownames_becomes_session_reference(tmp_path: Path) ->
 
 
 @pytest.mark.parametrize('text, message', [
-    ('gene\tT\tT\nCD3D\t1\t2\n', 'column names'),
-    ('gene\tT\nCD3D\t1\nCD3D\t2\n', 'gene identifiers'),
-    ('gene\tT\n\t1\n', 'gene identifiers'),
+    ('gene\tT\tT\nCD3D\t1\t2\n', 'Cell-type labels'),
+    ('gene\tT\nCD3D\t1\nCD3D\t2\n', 'Gene identifiers'),
+    ('gene\tT\n\t1\n', 'Gene identifiers'),
     ('gene\tT\nCD3D\t\n', 'numeric and finite'),
     ('gene\tT\nCD3D\tinf\n', 'numeric and finite'),
-    ('gene\tT\nCD3D\t1\t2\n', 'different number of columns'),
-    ('gene\tT\n', 'gene identifiers'),
+    ('gene\tT\nCD3D\t1\t2\n', 'Inconsistent number'),
+    ('gene\tT\n', 'header and expression rows'),
 ])
 def test_invalid_reference_is_rejected_and_cleaned(
     tmp_path: Path, text: str, message: str,

@@ -134,19 +134,15 @@ def test_ora_tab_runs_all_cluster_markers_and_pathway_heatmap() -> None:
     assert "Ranks positive markers one cluster versus all remaining cells" in html
 
 
-def test_refmats_uses_scrollable_stack_and_includes_correlation_table() -> None:
+def test_refmats_offers_database_and_upload_with_one_preview() -> None:
     html = _rendered_html()
 
-    assert 'class="cb-refmats-stack"' in html
-    assert 'id="reference_correlation_container"' in html
-    assert 'id="reference_correlation_table"' in html
-    assert 'id="discard_reference_predictions"' not in html
-    assert html.index('id="apply_reference_predictions"') < html.index(
-        'id="reference_prediction_table"'
-    )
-    assert html.index('id="reference_correlation_container"') < html.index(
-        'id="reference_correlation_table"'
-    )
+    assert 'id="search_refmatdb"' in html
+    assert 'id="refmat_upload"' in html
+    assert 'id="run_reference_annotation"' in html
+    assert 'id="reference_results"' in html
+    assert 'id="import_refmat_upload"' not in html
+    assert 'id="refmat_gene_matches"' not in html
 
 
 def test_export_page_includes_reference_matrix_controls() -> None:

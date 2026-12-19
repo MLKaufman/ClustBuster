@@ -7,7 +7,6 @@ import logging
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlparse
 
 import numpy as np
 import pandas as pd
@@ -34,7 +33,7 @@ from clustbuster.core.markers import AllMarkerResult, MarkerResult, rank_all_mar
 from clustbuster.core.modules import ModuleScoreResult, calculate_module_score
 from clustbuster.core.workspace import workspace_from_import
 from clustbuster.integrations.enrichr import DEFAULT_LIBRARY, EnrichrClient
-from clustbuster.integrations.gene_species import MOUSE_LIBRARIES, detect_species
+from clustbuster.integrations.gene_species import MOUSE_LIBRARIES
 from clustbuster.integrations.offline_enrichment import GeneSetCache, OfflineEnrichmentClient
 from clustbuster.integrations.pyclustifyr import (
     SUPPORTED_METHODS,
@@ -45,10 +44,8 @@ from clustbuster.integrations.pyclustifyr import (
 from clustbuster.models import (
     CellTypeSummary,
     ExpressionSource,
-    LoadedReference,
     MarkerRecord,
     MarkerSet,
-    ReferenceFilters,
     Workspace,
 )
 from clustbuster.plotting.dotplot import dotplot_figure, dotplot_height, dotplot_width
@@ -70,21 +67,15 @@ from clustbuster.plotting.module import (
 from clustbuster.plotting.ora import ora_heatmap_figure, ora_heatmap_height
 from clustbuster.plotting.reference import (
     reference_correlation_figure,
-    reference_correlation_height,
 )
-from clustbuster.resources.providers import (
-    marker_provider_from_config,
-    reference_provider_from_config,
-)
-from clustbuster.resources.references.details import (
-    cell_type_table,
-    reference_compatibility,
-    reference_label,
-    search_references,
-)
+from clustbuster.resources.providers import marker_provider_from_config
 from clustbuster.services.exports import WorkspaceExportService
 from clustbuster.services.imports import ImportService, SessionFiles
-from clustbuster.services.reference_uploads import import_reference_upload
+from clustbuster.services.reference_uploads import (
+    import_reference_upload,
+    load_refmatdb,
+    search_refmatdb,
+)
 from clustbuster.services.workspaces import configure_workspace
 
 config = AppConfig.from_env()
@@ -179,9 +170,6 @@ def _styles() -> ui.Tag:
         .cb-refmats-stack { display:flex; flex-direction:column; gap:1rem; width:100%;
                             padding-bottom:1rem; }
         .cb-refmats-stack > * { flex:0 0 auto !important; margin-bottom:0 !important; }
-        #reference_correlation_container { display:block; width:100%;
-                                           flex:0 0 auto !important; }
-        .cb-reference-heatmap-frame { display:block; width:100%; flex:none !important; }
         #dataset_progress.shiny-file-input-progress { height:1.5rem; min-height:1.5rem;
                                                        margin-top:.65rem; margin-bottom:1.25rem;
                                                        border-radius:.5rem; overflow:hidden; }
@@ -616,87 +604,71 @@ app_ui = ui.page_fillable(
                 "Refmats",
                 ui.div(
                     ui.card(
-                        ui.card_header("Reference-based cluster annotation"),
+                        ui.card_header("Reference matrix"),
                         ui.input_radio_buttons(
-                            "refmat_source", "Reference source",
-                            {"catalog": "Reference catalog", "upload": "Upload your own"},
-                            selected="catalog", inline=True,
+                            "refmat_source", None,
+                            {"db": "RefmatDB", "upload": "Upload CSV or TSV"},
+                            selected="db", inline=True,
+                        ),
+                        ui.panel_conditional(
+                            "input.refmat_source === 'db'",
+                            ui.layout_columns(
+                                ui.input_select("refmat_mode", "Search by", {
+                                    "text": "Name or description", "cell": "Exact cell type",
+                                }),
+                                ui.input_text("refmat_search", "Search", placeholder="e.g. lung"),
+                                ui.input_select("refmat_species", "Species", {
+                                    "": "All", "human": "Human", "mouse": "Mouse",
+                                }),
+                                ui.panel_conditional(
+                                    "input.refmat_mode === 'text'",
+                                    ui.input_text("refmat_tissue", "Tissue (exact)"),
+                                ),
+                                col_widths=(3, 4, 2, 3),
+                            ),
+                            ui.input_action_button("search_refmatdb", "Search RefmatDB"),
+                            ui.output_ui("refmat_search_status"),
+                            ui.input_selectize("annotation_reference_id", "Reference", {},
+                                               width="100%"),
+                            ui.output_ui("refmat_details"),
                         ),
                         ui.panel_conditional(
                             "input.refmat_source === 'upload'",
-                            ui.input_file(
-                                "refmat_upload", "Reference matrix",
-                                accept=[".csv", ".tsv", ".txt"],
-                            ),
-                            ui.input_text(
-                                "refmat_upload_name", "Reference name (optional)", update_on="blur",
-                            ),
-                            ui.input_select("refmat_upload_species", "Reference species",
-                                            {"Unknown": "Unknown", "Homo sapiens": "Human",
-                                             "Mus musculus": "Mouse", "Other": "Other"}),
-                            ui.input_text(
-                                "refmat_upload_tissue", "Tissue (optional)", update_on="blur",
-                            ),
-                            ui.input_text(
-                                "refmat_upload_normalization", "Normalization (optional)",
-                                update_on="blur",
-                            ),
-                            ui.input_action_button(
-                                "import_refmat_upload", "Validate uploaded reference",
-                            ),
+                            ui.input_file("refmat_upload", "Reference matrix", accept=[
+                                ".csv", ".tsv",
+                            ]),
                             ui.help_text(
-                                "CSV or tab-delimited TSV/TXT: gene names in the first column, "
-                                "cell types in the remaining column headers, "
-                                "numeric expression values. "
-                                "Genes and cell-type names must be unique. "
-                                "Stored only for this session."
+                                "Use one row per gene and one column per cell type. "
+                                "For cell types in rows, name the first column “cell_type”."
                             ),
-                            ui.output_ui("refmat_upload_status"),
                         ),
-                        ui.input_text(
-                            "refmat_search", "Search references and cell types",
-                            placeholder="e.g. fibroblast, mouse mammary, or study name",
-                        ),
-                        ui.output_ui("refmat_search_status"),
-                        ui.output_ui("reference_annotation_controls"),
-                        ui.help_text(
-                            "Scoring runs locally with pyclustifyr. Results remain a preview "
-                            "until you explicitly apply them to the current annotation state."
-                        ),
-                        fill=False,
-                    ),
-                    ui.card(
-                        ui.card_header("Selected reference"),
-                        ui.output_ui("refmat_details"),
-                        ui.input_text("refmat_cell_search", "Find a cell type in this reference"),
-                        ui.output_data_frame("refmat_cell_types"),
-                        ui.output_ui("refmat_compatibility_status"),
                         ui.tags.details(
-                            ui.tags.summary("Gene compatibility report"),
-                            ui.output_data_frame("refmat_gene_matches"),
+                            ui.tags.summary("Scoring options"),
+                            ui.layout_columns(
+                                ui.input_select(
+                                    "reference_method", "Similarity",
+                                    {method: method.title() for method in SUPPORTED_METHODS},
+                                    selected="spearman",
+                                ),
+                                ui.input_numeric("reference_min_overlap", "Minimum shared genes",
+                                                 value=5, min=2, step=1),
+                                ui.input_numeric("reference_threshold", "Minimum score",
+                                                 value=0, min=-1, max=1, step=0.05),
+                                ui.input_checkbox("reference_query_is_log",
+                                                  "Query is log-normalized", value=True),
+                                col_widths=(3, 3, 3, 3),
+                            ),
                         ),
-                        fill=False,
-                    ),
-                    ui.output_ui("reference_annotation_feedback"),
-                    ui.layout_columns(
                         ui.input_action_button(
-                            "apply_reference_predictions",
-                            "Apply predictions",
+                            "run_reference_annotation", "Load and preview predictions",
                             class_="btn-primary",
                         ),
-                        col_widths=(3,),
-                    ),
-                    ui.card(
-                        ui.card_header("Prediction preview"),
-                        ui.output_data_frame("reference_prediction_table"),
+                        ui.output_ui("reference_annotation_feedback"),
                         fill=False,
                     ),
-                    ui.output_ui("reference_correlation_container"),
-                    ui.card(
-                        ui.card_header("Correlation matrix"),
-                        ui.output_data_frame("reference_correlation_table"),
-                        fill=False,
-                    ),
+                    ui.output_ui("reference_results"),
+                    output_widget("reference_correlation_plot", width="100%", height="auto",
+                                  fill=False),
                     class_="cb-refmats-stack",
                 ),
             ),
@@ -962,15 +934,12 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         ora_result.set(None)
         ora_error.set(None)
     marker_provider = marker_provider_from_config(config)
-    reference_provider = reference_provider_from_config(config)
     reference_adapter = PyClustifyrAdapter()
     marker_search_results = reactive.Value[list[CellTypeSummary]]([])
     loaded_marker_set = reactive.Value[MarkerSet | None](None)
     loaded_catalog_selection = reactive.Value[CellTypeSummary | None](None)
     catalog_gene_generation = reactive.Value(0)
-    loaded_reference = reactive.Value[LoadedReference | None](None)
     marker_resource_error = reactive.Value[str | None](None)
-    reference_resource_error = reactive.Value[str | None](None)
     reference_annotation_result = reactive.Value[ReferenceAnnotationResult | None](None)
     reference_annotation_error = reactive.Value[str | None](None)
     reference_annotation_applied = reactive.Value(False)
@@ -1936,425 +1905,182 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
             return None
         return plots[1]
 
-    uploaded_refmat = reactive.Value[LoadedReference | None](None)
-    refmat_upload_generation = reactive.Value(0)
+    refmat_hits = reactive.Value[dict[str, dict[str, Any]]]({})
+    search_generation = reactive.Value(0)
+    preview_generation = reactive.Value(0)
 
     @reactive.extended_task
-    async def validate_refmat_upload(
-        generation: int, upload: dict[str, Any], metadata: dict[str, str],
-    ) -> Any:
+    async def query_refmatdb(
+        generation: int, query: str, species: str, tissue: str, by_cell: bool,
+    ) -> tuple[int, dict[str, dict[str, Any]], str | None]:
         try:
-            reference = await asyncio.to_thread(
-                import_reference_upload, upload, session_files,
-                max_upload_mb=config.max_upload_mb, **metadata,
-            )
-            return generation, reference, None
+            hits = await asyncio.to_thread(search_refmatdb, query, species, tissue, by_cell)
+            return generation, hits, None
+        except Exception as exc:
+            return generation, {}, str(exc)
+
+    @reactive.extended_task
+    async def preview_refmat(
+        generation: int, current: Workspace, parameters: ReferenceAnnotationParameters,
+        hit: dict[str, Any] | None, upload: dict[str, Any] | None,
+    ) -> tuple[int, ReferenceAnnotationResult | None, str | None]:
+        try:
+            if hit is not None:
+                reference = await asyncio.to_thread(load_refmatdb, hit, session_files)
+            else:
+                assert upload is not None
+                reference = await asyncio.to_thread(
+                    import_reference_upload, upload, session_files,
+                    max_upload_mb=config.max_upload_mb,
+                )
+            result = await asyncio.to_thread(reference_adapter.annotate, current, reference,
+                                             parameters)
+            return generation, result, None
         except Exception as exc:
             return generation, None, str(exc)
 
-    session.on_ended(validate_refmat_upload.cancel)
-
-    @reactive.effect
-    @reactive.event(input.refmat_upload)
-    def clear_replaced_refmat_upload() -> None:
-        validate_refmat_upload.cancel()
-        refmat_upload_generation.set(refmat_upload_generation.get() + 1)
-        uploaded_refmat.set(None)
-
-    @reactive.effect
-    @reactive.event(input.import_refmat_upload)
-    def import_custom_refmat() -> None:
-        files = input.refmat_upload()
-        if not files:
-            ui.notification_show("Choose a reference file first.", type="warning", session=session)
-            return
-        validate_refmat_upload.cancel()
-        generation = refmat_upload_generation.get() + 1
-        refmat_upload_generation.set(generation)
-        uploaded_refmat.set(None)
-        validate_refmat_upload(generation, dict(files[0]), {
-            "name": str(input.refmat_upload_name()), "species": str(input.refmat_upload_species()),
-            "tissue": str(input.refmat_upload_tissue()),
-            "normalization": str(input.refmat_upload_normalization()),
-        })
-
-    @reactive.effect
-    @reactive.event(validate_refmat_upload.status)
-    def finish_custom_refmat_upload() -> None:
-        if validate_refmat_upload.status() != "success":
-            return
-        generation, reference, error = validate_refmat_upload.result()
-        if generation != refmat_upload_generation.get() or error:
-            return
-        uploaded_refmat.set(reference)
-        ui.update_text("refmat_search", value="", session=session)
-
-    @output
-    @render.ui
-    def refmat_upload_status() -> ui.TagChild:
-        if validate_refmat_upload.status() == "running":
-            return ui.p("Validating uploaded matrix…")
-        if validate_refmat_upload.status() == "success":
-            generation, reference, error = validate_refmat_upload.result()
-            if generation == refmat_upload_generation.get():
-                if error:
-                    return ui.p(error, class_="text-danger")
-                return ui.p(
-                    f"Ready: {reference.summary.name}; {reference.metadata['gene_count']:,} "
-                            f"genes, {len(reference.summary.cell_types)} cell types.")
-        return ui.p("Choose a file, fill in any metadata, then validate it.")
-
-    def load_selected_refmat(ref_id: str) -> LoadedReference:
-        selected = selected_refmat()
-        if selected is None or selected.reference_id != ref_id:
-            raise ValueError("Select a valid reference before running annotation.")
-        uploaded = uploaded_refmat.get()
-        if uploaded is not None and uploaded.summary.reference_id == ref_id:
-            return uploaded
-        return reference_provider.load_reference(ref_id)
+    session.on_ended(query_refmatdb.cancel)
+    session.on_ended(preview_refmat.cancel)
 
     @reactive.calc
-    def filtered_refmats() -> list[Any]:
-        if input.refmat_source() == "upload":
-            uploaded = uploaded_refmat.get()
-            references = [uploaded.summary] if uploaded else []
-        else:
-            references = reference_provider.list_references(ReferenceFilters())
-        return search_references(references, str(input.refmat_search()))
+    def active_refmat_id() -> str | None:
+        return input.annotation_reference_id() if input.refmat_source() == "db" else None
 
     @reactive.effect
-    def update_refmat_choices() -> None:
-        try:
-            references = filtered_refmats()
-        except Exception:
-            references = []
-        choices = {item.reference_id: reference_label(item) for item in references}
-        with reactive.isolate():
-            selected = str(input.annotation_reference_id())
-        ui.update_select(
-            "annotation_reference_id", choices=choices,
-            selected=selected if selected in choices else next(iter(choices), ""), session=session,
-        )
+    @reactive.event(
+        active_refmat_id, input.search_refmatdb, input.refmat_source, input.refmat_upload,
+        input.reference_method, input.reference_min_overlap, input.reference_threshold,
+        input.reference_query_is_log, configuration_revision, input.dataset, ignore_none=False,
+    )
+    def reset_reference_preview() -> None:
+        preview_refmat.cancel()
+        preview_generation.set(preview_generation.get() + 1)
+        reference_annotation_result.set(None)
+        reference_annotation_error.set(None)
+        reference_annotation_applied.set(False)
+
+    @reactive.effect
+    @reactive.event(input.search_refmatdb)
+    def search_database() -> None:
+        query_refmatdb.cancel()
+        generation = search_generation.get() + 1
+        search_generation.set(generation)
+        refmat_hits.set({})
+        ui.update_selectize("annotation_reference_id", choices={}, selected="", session=session)
+        query_refmatdb(generation, input.refmat_search(), input.refmat_species(),
+                       input.refmat_tissue(), input.refmat_mode() == "cell")
+
+    @reactive.effect
+    @reactive.event(query_refmatdb.result)
+    def receive_refmatdb() -> None:
+        generation, hits, error = query_refmatdb.result()
+        if generation != search_generation.get() or error:
+            return
+        refmat_hits.set(hits)
+        choices = {
+            key: " · ".join(str(value) for value in (
+                item["name"], item.get("species"), item.get("tissue"),
+                f"{item['n_celltypes']} cell types",
+            ) if value)
+            for key, item in hits.items()
+        }
+        ui.update_selectize("annotation_reference_id", choices=choices,
+                            selected=next(iter(choices), ""), session=session)
 
     @output
     @render.ui
     def refmat_search_status() -> ui.TagChild:
-        try:
-            count = len(filtered_refmats())
-            return ui.p(
-                f"{count} reference(s) match. Search includes metadata and cell-type names."
-            )
-        except Exception as exc:
-            return ui.p(str(exc), class_="text-warning")
-
-    @reactive.calc
-    def selected_refmat() -> Any:
-        return next((item for item in filtered_refmats()
-                     if item.reference_id == str(input.annotation_reference_id())), None)
+        if query_refmatdb.status() == "running":
+            return ui.p("Searching RefmatDB…")
+        if query_refmatdb.status() != "success":
+            return ui.help_text("Leave the text search blank to browse all public references.")
+        _, hits, error = query_refmatdb.result()
+        if error:
+            return ui.div(error, class_="alert alert-warning")
+        return ui.help_text(f"{len(hits)} references found." if hits else "No references found.")
 
     @output
     @render.ui
     def refmat_details() -> ui.TagChild:
-        ref = selected_refmat()
-        if ref is None:
-            return ui.p("No reference selected. Clear or change the search to find references.")
-        metadata = ref.metadata
-        values = {
-            "Species": ref.species, "Tissue": ref.tissue, "Condition": ref.disease,
-            "Developmental stage": metadata.get("developmental_stage"),
-            "Assay": ref.assay, "Platform": ref.platform,
-            "Genes": metadata.get("row_count", metadata.get("gene_count")),
-            "Cell types": len(ref.cell_types) or None,
-            "Gene identifiers": metadata.get("feature_id_type"),
-            "Expression values": metadata.get("value_type"),
-            "Normalization": metadata.get("normalization"),
-            "Matrix construction": metadata.get("construction_method"),
-            "Cells / samples / donors": " / ".join(
-                str(metadata.get(key) or "Not provided")
-                for key in ("cell_count", "sample_count", "donor_count")
-            ),
-            "Source study": metadata.get("source_title"),
-            "Citation": metadata.get("citation"),
-            "Publication year": metadata.get("publication_year"),
-            "Submitter": metadata.get("submitter"), "License": metadata.get("data_license"),
-            "Intended use": metadata.get("intended_use"),
-            "Limitations": metadata.get("limitations"),
-            "Notes": metadata.get("notes"), "Reference ID": ref.reference_id,
-            "Reference version": metadata.get("reference_version"),
-            "Catalog version": ref.resource_version, "Updated": metadata.get("updated_at"),
-        }
-        links = []
-        for label, url in (
-            ("Source", metadata.get("source_url")),
-            ("DOI", "https://doi.org/" + str(metadata["doi"]) if metadata.get("doi") else None),
-            ("PubMed", "https://pubmed.ncbi.nlm.nih.gov/" + str(metadata["pmid"])
-             if metadata.get("pmid") else None),
-        ):
-            if url and urlparse(str(url)).scheme in {"http", "https"}:
-                links.append(ui.a(label, href=str(url), target="_blank", rel="noopener noreferrer"))
-        return ui.div(
-            ui.h4(ref.name), ui.p(str(metadata.get("description") or "No description provided.")),
-            ui.tags.details(ui.tags.summary("Study, processing, and provenance details"),
-            ui.tags.dl(*(ui.div(ui.tags.dt(label), ui.tags.dd(str(value) if value is not None
-                                                          and str(value) else "Not provided"))
-                         for label, value in values.items())),
-            ),
-            ui.div(*[ui.span(link, " ") for link in links]),
-        )
-
-    @output
-    @render.data_frame
-    def refmat_cell_types() -> Any:
-        ref = selected_refmat()
-        table = cell_type_table(ref, str(input.refmat_cell_search())) if ref else pd.DataFrame()
-        return render.DataGrid(table, filters=True, height="300px")
-
-    refmat_generation = reactive.Value(0)
-
-    @reactive.extended_task
-    async def inspect_refmat(
-        generation: int, ref_id: str, genes: tuple[str, ...], uploaded: LoadedReference | None,
-    ) -> Any:
-        def inspect() -> Any:
-            try:
-                reference = (uploaded if uploaded and uploaded.summary.reference_id == ref_id
-                             else reference_provider.load_reference(ref_id))
-                matches = reference_compatibility(reference, genes) if genes else pd.DataFrame()
-                return generation, reference, matches, None
-            except Exception as exc:
-                return generation, None, pd.DataFrame(), str(exc)
-        return await asyncio.to_thread(inspect)
-
-    session.on_ended(inspect_refmat.cancel)
-
-    @reactive.effect
-    @reactive.event(input.annotation_reference_id, configuration_revision, uploaded_refmat)
-    def inspect_selected_refmat() -> None:
-        inspect_refmat.cancel()
-        reference_annotation_result.set(None)
-        reference_annotation_error.set(None)
-        reference_annotation_applied.set(False)
-        generation = refmat_generation.get() + 1
-        refmat_generation.set(generation)
-        if not input.annotation_reference_id():
-            return
-        current = workspace.get()
-        genes: tuple[str, ...] = ()
-        if current is not None:
-            _, names = expression_matrix(current.adata, current.expression_source)
-            genes = tuple(names.astype(str))
-        inspect_refmat(
-            generation, str(input.annotation_reference_id()), genes, uploaded_refmat.get(),
-        )
-
-    def current_refmat_inspection() -> Any:
-        if inspect_refmat.status() != "success":
-            return None
-        result = inspect_refmat.result()
-        return result if result[0] == refmat_generation.get() else None
-
-    @output
-    @render.ui
-    def refmat_compatibility_status() -> ui.TagChild:
-        if selected_refmat() is None:
+        hit = refmat_hits.get().get(input.annotation_reference_id())
+        if not hit:
             return ui.div()
-        result = current_refmat_inspection()
-        if result is None:
-            return ui.p("Validating reference and checking compatibility…")
-        _, ref, matches, error = result
-        if error:
-            return ui.p(error, class_="text-warning")
-        header = f"Validated {ref.metadata['gene_count']:,} genes and " \
-                 f"{len(ref.metadata['cell_types'])} cell types."
-        if matches.empty:
-            return ui.p(header + " Load and configure a dataset to check gene compatibility.")
-        species_message = "Dataset species could not be detected confidently."
-        current = workspace.get()
-        if current is not None:
-            _, names = expression_matrix(current.adata, current.expression_source)
-            try:
-                species = detect_species(config.gene_set_cache_root, tuple(names.astype(str)))
-                reference_species = str(ref.metadata.get("species_common_name") or
-                                        ref.summary.species).casefold()
-                expected = ("mouse" if reference_species in {"mouse", "mus musculus", "mus mus"}
-                            else "human" if reference_species in {"human", "homo sapiens"}
-                            else None)
-                species_message = (f"Dataset species detected: {species}. "
-                                   f"Reference: {ref.summary.species}.")
-                if expected and expected != species:
-                    species_message += (
-                        " Species mismatch: choose a reference for your dataset species."
-                    )
-            except EnrichmentError:
-                pass
-        shared = int((matches["Match"] == "Shared").sum())
-        missing = int((matches["Match"] == "Missing from dataset").sum())
-        ambiguous = int((matches["Match"] == "Ambiguous").sum())
         return ui.div(
-            ui.p(header), ui.p(species_message),
-            ui.p(
-                f"{shared:,}/{len(matches):,} reference genes shared "
-                 f"({shared / len(matches):.2%}); "
-                 f"{missing:,} missing; {ambiguous:,} ambiguous."),
-            ui.p("Uses the same exact / unique case-insensitive gene matching as annotation. "
-                 "Symbol overlap does not establish species compatibility "
-                 "or perform ortholog conversion."),
-        )
-
-    @output
-    @render.data_frame
-    def refmat_gene_matches() -> Any:
-        result = current_refmat_inspection()
-        table = result[2] if result and not result[3] else pd.DataFrame()
-        return render.DataGrid(table, filters=True, height="300px")
-
-    @output
-    @render.ui
-    def reference_controls() -> ui.TagChild:
-        try:
-            references = reference_provider.list_references(ReferenceFilters())
-        except Exception as exc:
-            return ui.div(str(exc), class_="alert alert-warning")
-        return ui.layout_columns(
-            ui.input_select(
-                "reference_id",
-                "Reference",
-                {item.reference_id: reference_label(item) for item in references},
-            ),
-            ui.input_action_button("validate_reference", "Validate reference"),
-            col_widths=(8, 4),
-        )
-
-    @reactive.effect
-    @reactive.event(input.validate_reference)
-    def validate_local_reference() -> None:
-        reference_resource_error.set(None)
-        try:
-            loaded_reference.set(reference_provider.load_reference(str(input.reference_id())))
-        except Exception as exc:
-            loaded_reference.set(None)
-            reference_resource_error.set(str(exc))
-
-    @output
-    @render.ui
-    def reference_feedback() -> ui.TagChild:
-        error = reference_resource_error.get()
-        reference = loaded_reference.get()
-        if error:
-            return ui.div(error, class_="alert alert-warning")
-        if reference is None:
-            return ui.p("Choose a reference to validate its schema and checksum.")
-        return ui.div(
-            f"Validated {reference.summary.name}: {reference.metadata['gene_count']} genes "
-            f"across {len(reference.metadata['cell_types'])} cell types.",
-            class_="alert alert-success",
-        )
-
-    @output
-    @render.data_frame
-    def reference_table() -> pd.DataFrame:
-        references = reference_provider.list_references(ReferenceFilters())
-        return pd.DataFrame(
-            [
-                {
-                    "Reference": item.name,
-                    "Species": item.species,
-                    "Tissue": item.tissue,
-                    "Disease/context": item.disease,
-                    "Assay": item.assay,
-                    "Version": item.resource_version,
-                }
-                for item in references
-            ]
-        )
-
-    @output
-    @render.ui
-    def reference_annotation_controls() -> ui.TagChild:
-        try:
-            references = reference_provider.list_references(ReferenceFilters())
-        except Exception as exc:
-            return ui.div(str(exc), class_="alert alert-warning")
-        return ui.div(
-            ui.input_select(
-                "annotation_reference_id",
-                "Reference",
-                {item.reference_id: reference_label(item) for item in references},
-            ),
-            ui.layout_columns(
-            ui.input_select(
-                "reference_method",
-                "Similarity",
-                {method: method.title() for method in SUPPORTED_METHODS},
-                selected="spearman",
-            ),
-            ui.input_numeric(
-                "reference_min_overlap", "Minimum shared genes", value=5, min=2, step=1
-            ),
-            ui.input_numeric(
-                "reference_threshold",
-                "Minimum score",
-                value=0,
-                min=-1,
-                max=1,
-                step=0.05,
-            ),
-            ui.input_checkbox(
-                "reference_query_is_log",
-                "Query is log-normalized",
-                value=True,
-            ),
-            ui.input_action_button(
-                "run_reference_annotation", "Run annotation", class_="btn-primary"
-            ),
-            col_widths=(2, 3, 2, 3, 2),
-            ),
+            ui.strong(f"{hit['n_genes']:,} genes · {hit['n_celltypes']} cell types"),
+            ui.p(hit.get("description") or ""),
         )
 
     @reactive.effect
     @reactive.event(input.run_reference_annotation)
     def run_reference_annotation() -> None:
+        if preview_refmat.status() == "running":
+            return
         current = workspace.get()
-        req(current is not None and configured.get())
-        assert current is not None
+        reference_annotation_result.set(None)
         reference_annotation_error.set(None)
         reference_annotation_applied.set(False)
-        with ui.Progress(min=0, max=1, session=session) as progress:
-            progress.set(0.15, message="Validating reference and gene overlap")
-            try:
-                reference = load_selected_refmat(str(input.annotation_reference_id()))
-                parameters = ReferenceAnnotationParameters(
-                    compute_method=str(input.reference_method()),
-                    minimum_gene_overlap=int(input.reference_min_overlap()),
-                    threshold=float(input.reference_threshold()),
-                    query_is_log_normalized=bool(input.reference_query_is_log()),
-                )
-                progress.set(0.45, message="Scoring source clusters")
-                result = reference_adapter.annotate(current, reference, parameters)
-                reference_annotation_result.set(result)
-                progress.set(1, message="Prediction preview ready")
-                ui.notification_show(
-                    f"Previewed predictions for {len(result.predictions)} clusters",
-                    type="message",
-                    session=session,
-                )
-            except Exception as exc:
-                reference_annotation_result.set(None)
-                reference_annotation_error.set(str(exc))
-                logger.exception(
-                    "Reference annotation failed", extra={"error_type": type(exc).__name__}
-                )
-                ui.notification_show(str(exc), type="error", duration=10, session=session)
+        if current is None or not configured.get():
+            reference_annotation_error.set("Load and configure a dataset first.")
+            return
+        hit = upload = None
+        if input.refmat_source() == "db":
+            hit = refmat_hits.get().get(input.annotation_reference_id())
+            if hit is None:
+                reference_annotation_error.set("Search RefmatDB and select a reference first.")
+                return
+        else:
+            files = input.refmat_upload()
+            if not files:
+                reference_annotation_error.set("Choose a CSV or TSV file first.")
+                return
+            upload = dict(files[0])
+        try:
+            parameters = ReferenceAnnotationParameters(
+                compute_method=str(input.reference_method()),
+                minimum_gene_overlap=int(input.reference_min_overlap()),
+                threshold=float(input.reference_threshold()),
+                query_is_log_normalized=bool(input.reference_query_is_log()),
+            )
+        except (TypeError, ValueError) as exc:
+            reference_annotation_error.set(str(exc))
+            return
+        preview_refmat(preview_generation.get(), current, parameters, hit, upload)
+
+    @reactive.effect
+    @reactive.event(preview_refmat.result)
+    def receive_preview() -> None:
+        generation, result, error = preview_refmat.result()
+        if generation == preview_generation.get():
+            reference_annotation_result.set(result)
+            reference_annotation_error.set(error)
+
+    @output
+    @render.ui
+    def reference_results() -> ui.TagChild:
+        if reference_annotation_result.get() is None:
+            return ui.div()
+        return ui.div(
+            ui.card(
+                ui.card_header("Prediction preview"),
+                ui.output_data_frame("reference_prediction_table"),
+                ui.input_action_button("apply_reference_predictions", "Apply predictions",
+                                       class_="btn-primary"),
+                fill=False,
+            ),
+            class_="cb-refmats-stack",
+        )
 
     @output
     @render.ui
     def reference_annotation_feedback() -> ui.TagChild:
+        if preview_refmat.status() == "running":
+            return ui.p("Loading the reference and scoring clusters…")
         error = reference_annotation_error.get()
         result = reference_annotation_result.get()
         if error:
             return ui.div(error, class_="alert alert-danger")
         if result is None:
-            return ui.p("Configure a workspace, select a reference, and run annotation.")
+            return ui.p("Scoring runs locally. Preview predictions before applying them.")
         status = (
             "Predictions applied to current annotations."
             if reference_annotation_applied.get()
@@ -2367,8 +2093,8 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         )
         return ui.div(
             ui.strong(
-                f"{len(result.matched_genes)} shared genes · pyclustifyr "
-                f"{result.package_version} · {result.parameters.compute_method}"
+                f"{result.reference.summary.name} · {len(result.matched_genes)} shared genes · "
+                f"pyclustifyr {result.package_version} · {result.parameters.compute_method}"
             ),
             ui.p(status),
             warnings,
@@ -2396,43 +2122,36 @@ def server(input: Inputs, output: Outputs, session: Session) -> None:
         )
 
     @output
-    @render.ui
-    def reference_correlation_container() -> ui.TagChild:
-        result = reference_annotation_result.get()
-        if result is None:
-            return ui.div()
-        height = reference_correlation_height(len(result.correlations.index))
-        return ui.div(
-            output_widget("reference_correlation_plot", width="100%", height=f"{height}px"),
-            class_="cb-reference-heatmap-frame",
-            style=f"height:{height}px; min-height:{height}px;",
-        )
-
-    @output
     @render_plotly
     def reference_correlation_plot() -> Any:
-        input.plot_refresh()
         result = reference_annotation_result.get()
-        req(result is not None)
-        assert result is not None
-        return reference_correlation_figure(result, plot_labels())
+        if result is None:
+            return None
+        return reference_correlation_figure(result)
 
-    @output
-    @render.data_frame
-    def reference_correlation_table() -> pd.DataFrame:
+    @reactive.effect
+    def update_reference_labels() -> None:
+        # Update labels on the displayed figure without rebuilding the widget on Apply.
         result = reference_annotation_result.get()
-        req(result is not None)
-        assert result is not None
-        display_by_id = {
-            prediction.cluster_id: prediction.cluster_display for prediction in result.predictions
-        }
-        table = result.correlations.copy().round(4)
-        table.insert(
-            0,
-            "Source cluster",
-            [display_by_id.get(str(cluster_id), str(cluster_id)) for cluster_id in table.index],
-        )
-        return table.reset_index(drop=True)
+        if result is None or reference_correlation_plot.value is None:
+            return
+        widget = reference_correlation_plot.widget
+        if widget is None:
+            return
+        labels = plot_labels()
+        original = reference_correlation_plot.value
+        ticks = [labels[key] for key in original.layout.meta["cluster_ids"]]
+        heatmap, stars = original.data[:2]
+        hover = np.array(heatmap.customdata, dtype=object)
+        hover[:, :, 0] = np.asarray(ticks)[:, None]
+        by_position = dict(zip(heatmap.y, ticks, strict=True))
+        with widget.batch_update():
+            widget.layout.yaxis3.ticktext = ticks
+            widget.data[0].customdata = hover
+            widget.data[1].customdata = [
+                [by_position[y], *row[1:]]
+                for y, row in zip(stars.y, stars.customdata, strict=True)
+            ]
 
     @reactive.effect
     @reactive.event(input.apply_reference_predictions)
